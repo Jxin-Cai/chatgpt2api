@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from fractions import Fraction
 
 import numpy as np
+import pytest
 from av import AudioFrame
 
 import services.realtime.audio_track as audio
@@ -24,12 +25,13 @@ def block(value=12000, frames=1):
     return np.full(960 * frames, value, dtype="<i2").tobytes()
 
 
-def test_rtp_output_absorbs_25ms_arrival_jitter_without_inserting_silence(monkeypatch):
+@pytest.mark.parametrize("jitter_seconds", [.025, .09])
+def test_preserves_continuous_speech_when_decoded_frames_arrive_with_jitter(monkeypatch, jitter_seconds):
     async def run(clock):
         from services.live.transport import WebRTCTransport
         transport = WebRTCTransport()
         track = transport.output
-        arrivals = [(i * .04 + (.025 if i % 8 == 4 else 0)) for i in range(50)]
+        arrivals = [(i * .04 + (jitter_seconds if i % 8 == 4 else 0)) for i in range(50)]
         result = []
         try:
             for tick in range(110):
@@ -55,9 +57,9 @@ def test_rtp_output_smooths_underrun_restart_and_clear(monkeypatch):
         rendered = []
         try:
             track.push_pcm16(block(frames=4))
-            rendered.extend([(await track.recv()).to_ndarray().ravel() for _ in range(9)])
+            rendered.extend([(await track.recv()).to_ndarray().ravel() for _ in range(16)])
             track.push_pcm16(block(-12000, frames=4))
-            rendered.extend([(await track.recv()).to_ndarray().ravel() for _ in range(5)])
+            rendered.extend([(await track.recv()).to_ndarray().ravel() for _ in range(16)])
             track.clear()
             rendered.append((await track.recv()).to_ndarray().ravel())
             samples = np.concatenate(rendered).astype(np.int32)
@@ -123,10 +125,28 @@ def test_discards_startup_backlog_when_browser_transport_is_not_ready():
             for _ in range(200):
                 transport.write_audio(block())
             transport.channel = SimpleNamespace(readyState="open")
+            transport.start_audio()
             transport.write_audio(block(-12000))
             # Assert: only fresh media can enter playout; no overflow splice.
             assert transport.output.buffered_frames == 1
             assert transport.output.dropped_frames == 0
+        finally:
+            await transport.close()
+    asyncio.run(run())
+
+
+def test_drops_precontext_audio_when_browser_channel_is_already_open():
+    from services.live.transport import WebRTCTransport
+
+    async def run():
+        # Arrange
+        transport = WebRTCTransport()
+        transport.channel = SimpleNamespace(readyState="open")
+        try:
+            # Act
+            transport.write_audio(block())
+            # Assert
+            assert transport.output.buffered_frames == 0
         finally:
             await transport.close()
     asyncio.run(run())

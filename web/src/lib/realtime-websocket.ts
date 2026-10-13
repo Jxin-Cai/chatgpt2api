@@ -165,7 +165,6 @@ export class RealtimeWebSocketConnection implements RealtimeConnection {
   private captureSink: GainNode | null = null;
   private playbackGain: GainNode | null = null;
   private playbackNode: AudioWorkletNode | null = null;
-  private playbackStreamDestination: MediaStreamAudioDestinationNode | null = null;
   private remoteStream: MediaStream | null = null;
   private activeSources = new Set<AudioBufferSourceNode>();
   private fallbackScheduler: BufferSourceScheduler | null = null;
@@ -385,7 +384,6 @@ export class RealtimeWebSocketConnection implements RealtimeConnection {
     this.playbackGain = null;
     this.playbackResampler = null;
     this.fallbackScheduler = null;
-    this.playbackStreamDestination = null;
     this.remoteStream = null;
     this.microphone?.getTracks().forEach((track) => track.stop());
     this.microphone = null;
@@ -428,7 +426,6 @@ export class RealtimeWebSocketConnection implements RealtimeConnection {
     const streamDestination = context.createMediaStreamDestination();
     playbackGain.connect(streamDestination);
     this.playbackGain = playbackGain;
-    this.playbackStreamDestination = streamDestination;
     this.remoteStream = streamDestination.stream;
     this.handlers.onRemoteStream?.(streamDestination.stream);
 

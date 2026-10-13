@@ -395,24 +395,19 @@ class RealtimeSession:
             await asyncio.sleep(0.1)
 
         if self._data_channel and self._data_channel.readyState == "open":
-            track_state_msg = json.dumps({
-                "type": "data_message",
-                "data": json.dumps({
-                    "type": "track_state",
-                    "payload": {
-                        "type": "track_state",
-                        "track_id": "microphone",
-                        "media_type": "audio",
-                        "media_source": "microphone",
-                        "state": "live",
-                    }
-                })
-            })
-            self._data_channel.send(track_state_msg)
-            logger.info("[realtime] Sent track_state to activate VAD")
+            self._send_microphone_state(self._initial_microphone_state())
             await self._check_initial_upstream_status()
         else:
             raise RuntimeError("Upstream realtime data channel did not open")
+
+    def _initial_microphone_state(self) -> str:
+        return "live"
+
+    def _send_microphone_state(self, state: str) -> None:
+        self._send_to_dc({"type": "track_state", "payload": {
+            "type": "track_state", "track_id": "microphone", "media_type": "audio",
+            "media_source": "microphone", "state": state,
+        }})
 
     async def _check_initial_upstream_status(self) -> None:
         """捕获连接后立即下发的额度错误，同时保留普通消息供客户端读取。"""

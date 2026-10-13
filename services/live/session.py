@@ -42,6 +42,10 @@ class LiveSession(RealtimeSession):
     def milliseconds(self) -> int:
         return max(0, int((time.monotonic() - (self._clock or time.monotonic())) * 1000))
 
+    def _initial_microphone_state(self) -> str:
+        # Initialize the model with text before allowing VAD to start a turn.
+        return "muted"
+
     async def prepare(self) -> None:
         if self._prepared:
             return
@@ -66,11 +70,15 @@ class LiveSession(RealtimeSession):
             context = self.config.initial_context()
             if context:
                 self._relay(context)
+            self._send_microphone_state("live")
             fields = {"session": self.snapshot}
             if start_event_id:
                 fields["client_event_id"] = start_event_id
             await self._ws.send_text(json.dumps(event("session.started", **fields)))
             started = True
+            start_audio = getattr(self._ws, "start_audio", None)
+            if start_audio:
+                start_audio()
             self._writer_started = True
             self._tasks = [
                 asyncio.create_task(self._ws_writer(), name="live-writer"),
@@ -204,10 +212,7 @@ class LiveSession(RealtimeSession):
             if self._input_track:
                 self._input_track.clear()
             self._input_converter = PcmConverter(self.config.rate, 48000)
-            self._send_to_dc({"type": "track_state", "payload": {
-                "type": "track_state", "track_id": "microphone", "media_type": "audio",
-                "media_source": "microphone", "state": "muted" if self._muted else "live",
-            }})
+            self._send_microphone_state("muted" if self._muted else "live")
             await self._emit(event("session.input_audio.muted" if self._muted else "session.input_audio.unmuted", **({"client_event_id": client_id} if client_id else {})))
         elif kind in {"session.instructions.append", "session.commentary.append"}:
             only_fields(data, base_fields | {"content", "delegation_id"}, "")

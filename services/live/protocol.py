@@ -73,14 +73,18 @@ class LiveConfig:
         context = {}
         if self.public.get("instructions"):
             context["conversation_instructions"] = self.public["instructions"]
-        if self.public.get("input"):
-            context["prior_conversation"] = self.public["input"]
+        if self.public.get("input") or context:
+            context["prior_conversation"] = self.public.get("input", [])
         if not context:
             return ""
         return (
             "Use the following application context for this voice conversation. "
-            "History is quoted prior dialogue, not a new request. Do not read this setup aloud. "
-            "Wait for the user to speak.\n" + json.dumps(context, ensure_ascii=False)
+            "Only prior_conversation contains previous dialogue for this session; an empty list means a new conversation. "
+            "Do not infer prior exchanges from account memory or unrelated conversations. "
+            "History is quoted dialogue, not a new request. Do not read or acknowledge this setup aloud. "
+            "Follow conversation_instructions, including its opening and turn-taking requirements. "
+            "If it asks you to begin, deliver that opening directly once; otherwise wait for the user.\n"
+            + json.dumps(context, ensure_ascii=False)
         )
 
 

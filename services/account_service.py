@@ -491,7 +491,6 @@ class AccountService:
                 new_access_token = result.get("access_token", "")
                 new_refresh_token = result.get("refresh_token", "")
                 new_id_token = result.get("id_token", "")
-                new_expires_at = result.get("expires_at")
 
                 # 构建 token_data 供 _apply_refreshed_tokens 使用
                 token_data = {
@@ -542,7 +541,6 @@ class AccountService:
                     if isinstance(detail_error, dict) and detail_error.get("code") == "account_deactivated":
                         # 账号已删除/停用 → 标记为禁用
                         self.update_account(access_token, {"status": "禁用", "quota": 0}, quiet=True)
-                        account = self.get_account(access_token) or {}
                         log_service.add(
                             LOG_TYPE_ACCOUNT,
                             "账号已停用-标记禁用",
@@ -921,20 +919,6 @@ class AccountService:
         eligible.sort(key=lambda a: a.get("priority", 0), reverse=True)
         top_priority = eligible[0].get("priority", 0)
         return [item["access_token"] for item in eligible if item.get("priority", 0) == top_priority]
-
-    def _list_available_candidate_tokens(
-            self,
-            excluded_tokens: set[str] | None = None,
-            plan_type: str | None = None,
-            source_type: str | None = None,
-            plan_types: set[str] | tuple[str, ...] | None = None,
-    ) -> list[str]:
-        max_concurrency = max(1, int(config.image_account_concurrency or 1))
-        return [
-            token
-            for token in self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types)
-            if int(self._image_inflight.get(token, 0)) < max_concurrency
-        ]
 
     def _list_ready_candidate_tokens_all(
             self,

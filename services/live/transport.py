@@ -14,6 +14,9 @@ from services.realtime.audio_track import BufferedAudioStreamTrack
 from services.realtime.session import resample_to_pcm16_mono
 from utils.log import logger
 
+_OUTPUT_PREFILL_FRAMES = 8  # At most 160ms; also bounds short-utterance startup.
+_OUTPUT_QUEUE_FRAMES = 15  # At most 300ms, without changing playback speed.
+
 
 class WebRTCTransport:
     """Terminate browser WebRTC so the data channel contains only public Live events.
@@ -29,11 +32,16 @@ class WebRTCTransport:
             self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**item) for item in servers]))
         else:
             self.pc = RTCPeerConnection()
-        self.output = BufferedAudioStreamTrack(queue_max=15, prefill_frames=3, smooth_edges=True)
+        # Absorb decoded-frame bursts before they become encoded silence. A
+        # downstream browser jitter buffer cannot repair that kind of gap.
+        self.output = BufferedAudioStreamTrack(
+            queue_max=_OUTPUT_QUEUE_FRAMES, prefill_frames=_OUTPUT_PREFILL_FRAMES, smooth_edges=True,
+        )
         self.pc.addTrack(self.output)
         self.channel = None
         self._ready = asyncio.Event()
         self._closed = False
+        self._audio_started = False
         self._commands: asyncio.Queue[str | None] = asyncio.Queue(maxsize=128)
         self._tasks: set[asyncio.Task] = set()
         self._disconnect_task: asyncio.Task | None = None
@@ -148,8 +156,13 @@ class WebRTCTransport:
     def write_audio(self, pcm: bytes) -> None:
         # Preparing the provider must not queue stale audio for a browser that
         # has not connected yet. Start buffering only at the live media edge.
-        if not self._closed and self.channel and self.channel.readyState == "open":
+        if self._audio_started and not self._closed and self.channel and self.channel.readyState == "open":
             self.output.push_pcm16(pcm)
+
+    def start_audio(self) -> None:
+        """Release media only after context injection and session.started."""
+        self.output.clear()
+        self._audio_started = True
 
     def clear_audio(self) -> None:
         self.output.clear()

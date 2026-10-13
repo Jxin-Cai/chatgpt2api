@@ -10,7 +10,6 @@ from services.model_service import require_supported_text_model
 from services.protocol.chat_completion_cache import cache_key, chat_completion_cache, normalize_text_messages
 from services.protocol.chat_request import (
     invalid_parameter,
-    normalize_thinking_effort,
     thinking_effort_from_body,
     validate_generation_controls,
     validate_messages,

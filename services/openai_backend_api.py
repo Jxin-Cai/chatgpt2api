@@ -116,7 +116,6 @@ FILE_ID_RE = re.compile(r"\b(file[-_](?!service\b)[A-Za-z0-9_-]+)\b")
 # 真正的图片文件 ID 格式：file_00000000 + 24位十六进制字符（共32字符）
 REAL_IMAGE_FILE_ID_RE = re.compile(r"\bfile_00000000[a-f0-9]{24}\b")
 SEDIMENT_ID_RE = re.compile(r"sediment://([A-Za-z0-9_-]+)")
-IMAGE_POLL_SETTLE_SECS = 2.0
 CODEX_RESPONSES_INSTRUCTIONS = (
     "Use the image_generation tool to create exactly one image for the user's request. "
     "Return the generated image result."
@@ -406,35 +405,6 @@ class OpenAIBackendAPI:
             "Sec-Fetch-User": "?1",
             "Upgrade-Insecure-Requests": "1",
         }
-
-    def _build_requirements(self, data: Dict[str, Any], source_p: str = "") -> ChatRequirements:
-        """把 sentinel 响应整理成后续对话需要的 token 集合。"""
-        if (data.get("arkose") or {}).get("required"):
-            raise RuntimeError("chat requirements requires arkose token, which is not implemented")
-
-        proof_token = ""
-        proof_info = data.get("proofofwork") or {}
-        if proof_info.get("required"):
-            proof_token = build_proof_token(
-                proof_info.get("seed", ""),
-                proof_info.get("difficulty", ""),
-                self.user_agent,
-                script_sources=self.pow_script_sources,
-                data_build=self.pow_data_build,
-            )
-
-        turnstile_token = ""
-        turnstile_info = data.get("turnstile") or {}
-        if turnstile_info.get("required") and turnstile_info.get("dx"):
-            turnstile_token = solve_turnstile_token(turnstile_info["dx"], source_p) or ""
-
-        return ChatRequirements(
-            token=data.get("token", ""),
-            proof_token=proof_token,
-            turnstile_token=turnstile_token,
-            so_token=data.get("so_token", ""),
-            raw_finalize=data,
-        )
 
     def _conversation_headers(self, path: str, requirements: ChatRequirements) -> Dict[str, str]:
         """根据当前 requirements 构造对话 SSE 请求头。"""
@@ -2409,7 +2379,6 @@ class OpenAIBackendAPI:
 
         通过以下字段判断（不依赖文本匹配）：
         - image_gen_message.metadata.is_error == True
-        - image_gen_message.author.role == "assistant" (而非 "tool")
         - image_gen_message.content.content_type == "text" (而非 "multimodal_text")
 
         返回：
@@ -2421,11 +2390,9 @@ class OpenAIBackendAPI:
 
         metadata = img_msg.get("metadata") or {}
         content = img_msg.get("content") or {}
-        author = img_msg.get("author") or {}
 
         is_error = metadata.get("is_error", False)
         is_text_only = content.get("content_type") == "text"
-        is_assistant_role = author.get("role") == "assistant"
 
         # 提取错误文本
         error_msg = ""

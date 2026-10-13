@@ -89,6 +89,63 @@ def test_webrtc_format_is_negotiated_and_history_is_bounded():
         parse_config({"model": "gpt-live-1", "input": [{"role": "user", "content": [{"text": "x"}]}] * 129})
 
 
+def test_marks_empty_history_explicitly_when_initializing_new_conversation():
+    # Arrange
+    config = parse_config({"model": "gpt-live-1", "instructions": "现在直接按指定内容开场"})
+    # Act
+    context = config.initial_context()
+    # Assert
+    assert json.loads(context.split("\n", 1)[1])["prior_conversation"] == []
+
+
+def test_initializes_once_before_media_when_live_session_starts():
+    async def run():
+        # Arrange
+        timeline = []
+        class Channel(FakeChannel):
+            def send(self, raw):
+                data = json.loads(json.loads(raw)["data"])
+                timeline.append(data["type"])
+                super().send(raw)
+        class Sink:
+            async def wait_ready(self): timeline.append("browser.ready")
+            async def send_text(self, raw): timeline.append(json.loads(raw)["type"])
+            async def receive_text(self): return '{"type":"session.close"}'
+            def start_audio(self): timeline.append("audio.started")
+        session = LiveSession(identity={}, websocket=Sink(), access_token="dummy",
+                              config=parse_config({"model": "gpt-live-1", "instructions": "现在开场"}))
+        async def prepare():
+            await fake_start(session)
+            session._data_channel = Channel()
+        session._start = prepare
+        # Act
+        await session.serve()
+        # Assert
+        assert timeline[:5] == ["browser.ready", "relay_message", "track_state", "session.started", "audio.started"]
+        assert timeline.count("relay_message") == 1
+    asyncio.run(run())
+
+
+def test_keeps_upstream_microphone_muted_when_initial_context_is_not_sent(monkeypatch):
+    async def run():
+        # Arrange
+        class Peer:
+            connectionState = "connected"
+            def on(self, _event): return lambda callback: callback
+        channel = FakeChannel()
+        monkeypatch.setattr("services.realtime.session.create_peer_connection", AsyncMock(
+            return_value=(Peer(), BufferedAudioStreamTrack(), channel, None, "location"),
+        ))
+        session = LiveSession(identity={}, websocket=object(), access_token="dummy",
+                              config=parse_config({"model": "gpt-live-1", "instructions": "现在开场"}))
+        session._check_initial_upstream_status = AsyncMock()
+        # Act
+        await session._start_once("dummy")
+        # Assert
+        assert json.loads(channel.sent[0]["data"])["payload"]["state"] == "muted"
+    asyncio.run(run())
+
+
 def test_transcripts_preserve_every_increment_and_interleaved_speakers():
     adapter = TranscriptAdapter()
     def add(channel, role):
