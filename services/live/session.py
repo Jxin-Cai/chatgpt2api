@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import time
 import uuid
 
@@ -11,7 +12,11 @@ from services.live.protocol import (
     LiveConfig, LiveError, MAX_MESSAGE_BYTES, PcmConverter, SESSION_SECONDS,
     TranscriptAdapter, check_text, error_event, event, object_value, only_fields,
 )
-from services.realtime.session import RealtimeSession, RealtimeQuotaExceeded
+from services.realtime.session import RealtimeSession, RealtimeQuotaExceeded, decode_data_channel_message, quota_error_from_message
+
+logger = logging.getLogger(__name__)
+
+CONTEXT_READY_TIMEOUT_SECONDS = 30
 
 
 class LiveSession(RealtimeSession):
@@ -49,12 +54,12 @@ class LiveSession(RealtimeSession):
     async def prepare(self) -> None:
         if self._prepared:
             return
+        self._output_suppressed = True
         await asyncio.wait_for(self._start(), timeout=45)
-        if self.config.transport == "webrtc":
-            # Drain upstream RTP while the browser completes ICE/DTLS. Otherwise
-            # seconds of decoded startup frames burst into the small output queue.
-            self._media_task = asyncio.create_task(self._audio_sender(), name="live-audio")
-            self._tasks.append(self._media_task)
+        # Drain warm-up media on both transports while the context is pending.
+        # Starting the WS reader later would replay buffered initialization audio.
+        self._media_task = asyncio.create_task(self._audio_sender(), name="live-audio")
+        self._tasks.append(self._media_task)
         self._prepared = True
 
     async def serve(self, start_event_id: str | None = None) -> None:
@@ -67,9 +72,7 @@ class LiveSession(RealtimeSession):
                 await wait_ready()
             self._clock = time.monotonic()
             self.expires_at = int(time.time()) + SESSION_SECONDS
-            context = self.config.initial_context()
-            if context:
-                self._relay(context)
+            await self._initialize_context()
             self._send_microphone_state("live")
             fields = {"session": self.snapshot}
             if start_event_id:
@@ -79,6 +82,7 @@ class LiveSession(RealtimeSession):
             start_audio = getattr(self._ws, "start_audio", None)
             if start_audio:
                 start_audio()
+            self._output_suppressed = False
             self._writer_started = True
             self._tasks = [
                 asyncio.create_task(self._ws_writer(), name="live-writer"),
@@ -97,6 +101,7 @@ class LiveSession(RealtimeSession):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            logger.exception("[live] Session failed")
             # Upstream exceptions may include provider internals; expose only a stable code.
             code = "quota_exhausted" if isinstance(exc, RealtimeQuotaExceeded) else "upstream_unavailable"
             try:
@@ -136,6 +141,33 @@ class LiveSession(RealtimeSession):
                     await close_transport()
                 except Exception:
                     pass  # The peer may already have closed the transport.
+
+    async def _initialize_context(self) -> None:
+        context = self.config.initial_context()
+        if not context:
+            return
+        message_id = self._relay(context)
+        # send() only queues SCTP bytes. The provider can speak before it has
+        # processed this message; consume that warm-up without exposing it.
+        # Keep decoding captions so elided fields and hidden message IDs remain
+        # correct when normal streaming begins after the acknowledgement.
+        try:
+            async with asyncio.timeout(CONTEXT_READY_TIMEOUT_SECONDS):
+                while True:
+                    decoded = decode_data_channel_message(await self._dc_messages.get())
+                    kind = decoded.get("type")
+                    payload = decoded.get("payload", decoded)
+                    quota_error = quota_error_from_message(decoded)
+                    if quota_error:
+                        raise RealtimeQuotaExceeded(quota_error)
+                    if kind in {"error", "goodbye"}:
+                        raise LiveError("Upstream ended during context initialization", code="upstream_unavailable")
+                    if kind == "chat_message_delta":
+                        self._transcript.push(payload, hidden=True)
+                    if kind == "relay_message_processed" and payload.get("message_id") == message_id:
+                        return
+        except TimeoutError as exc:
+            raise LiveError("Upstream did not acknowledge the initial context", code="upstream_context_timeout") from exc
 
     def request_close(self, client_event_id: str | None = None) -> None:
         self._reason = "close_requested"

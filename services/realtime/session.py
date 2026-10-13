@@ -430,8 +430,12 @@ class RealtimeSession:
                 quota_error = quota_error_from_message(decoded)
                 if quota_error:
                     raise RealtimeQuotaExceeded(quota_error)
-                # 正常账号通常会立即给出不含限额警告的 usage_update。
-                if decoded.get("type") == "usage_update":
+                # Either usage or successful startup telemetry confirms readiness;
+                # current Web Voice sessions need not send usage_update at all.
+                if decoded.get("type") == "usage_update" or (
+                    decoded.get("type") == "startup_telemetry"
+                    and (decoded.get("payload") or {}).get("success") is True
+                ):
                     break
         finally:
             for raw in buffered:
@@ -531,7 +535,9 @@ class RealtimeSession:
 
     def _send_to_dc(self, event: dict) -> None:
         if self._data_channel and self._data_channel.readyState == "open":
-            msg = json.dumps({"type": "data_message", "data": json.dumps(event)})
+            # Keep Chinese instructions in UTF-8. Escaping the inner JSON and
+            # then its backslashes again more than doubles the SCTP payload.
+            msg = json.dumps({"type": "data_message", "data": json.dumps(event, ensure_ascii=False)}, ensure_ascii=False)
             self._data_channel.send(msg)
 
     async def _audio_sender(self) -> None:

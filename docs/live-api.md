@@ -248,13 +248,13 @@ asyncio.run(main())
 
 服务端语音事件为 `session.output_audio.delta`（仅 WS）、`session.input_transcript.delta`、`session.output_transcript.delta`。所有普通事件包含 `event_id`；命令确认带 `client_event_id`。错误使用 `error: {type, code, message, param?, client_event_id?}`。
 
-字幕逐片追加，保留空格和重复词。每个角色可同时产生字幕。Live 没有每轮 `response.audio.done`、`response.done` 或字幕 done；不要用文本流结束判定播放结束。调试页以实际输出音量更新“正在回答”，本地字幕分组只是显示策略。
+字幕逐片追加，保留空格和重复词。适配器先还原上游字幕包省略的外层 `c` / `p` / `o` 字段，再按消息 ID 和角色转发；用户部分转写到达即推送，不等待整轮结束。每个角色可同时产生字幕。Live 没有每轮 `response.audio.done`、`response.done` 或字幕 done；不要用文本流结束判定播放结束。调试页以实际输出音量更新“正在回答”，本地字幕分组只是显示策略。
 
-初始化时，上游输入保持静音；浏览器事件通道就绪后，将 `instructions` 和 `input` 合并为一条上下文注入，再启用输入、发送 `session.started` 并放行音频。初始化包装尊重应用的主动开场要求，不再一律要求等待用户说话。空历史显式表示全新对话，禁止借用账号记忆推断已发生的交流。应用应把开场要求一并放进初始 `instructions`，不要紧接着再发一次开场 append，以免中断正在生成的第一句话。
+初始化时，上游输入保持静音；浏览器事件通道就绪后，将 `instructions` 和 `input` 合并为一条上下文注入，等待与初始消息 ID 匹配的 `relay_message_processed`，再启用输入、发送 `session.started` 并放行音频。确认前 WebRTC 和 WebSocket 均持续排空上游初始化音频，隐藏该阶段的字幕；30 秒未确认则启动失败，不回退到无上下文通话。初始化包装尊重应用的主动开场要求，不再一律要求等待用户说话。空历史显式表示全新对话，禁止借用账号记忆推断已发生的交流。应用应把开场要求一并放进初始 `instructions`，不要紧接着再发一次开场 append，以免中断正在生成的第一句话。
 
 **当前近似行为：**
 
-- 初始 `instructions`、`input` 和运行时 append 经内部 `relay_message` 文本上下文注入。它们不是原生 developer 角色或 Live 内部指令通道，无法保证静默初始化、逐字播报或与官方相同的遵从性。ACK 只表示已交给上游数据通道，不证明模型执行或用户听到。
+- 初始 `instructions`、`input` 和运行时 append 经内部 `relay_message` 文本上下文注入。它们不是原生 developer 角色或 Live 内部指令通道，无法保证静默初始化、逐字播报或与官方相同的遵从性。运行时 append 的 ACK 只表示已交给上游数据通道；初始上下文则需上游确认处理后才发送 `session.started`。两者都不证明模型逐字遵从或用户听到。
 - 上游未提供可靠的字幕对齐时间；`start_ms` / `end_ms` 是自本地会话启动起的到达时间点，不是字词的真实发声时间，不能用于精准音画同步。
 - `usage.seconds` 是本地活动会话的累计时长，不是上游账单或 token 使用量。收到 `session.closed` 才确认本地最终时长；连接先断开时最终用量未确认。
 - `gpt-live-1` 和官方声音名均为协议兼容名称，不承诺相同模型权重、音色或全双工行为。

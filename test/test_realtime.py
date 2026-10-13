@@ -900,3 +900,29 @@ def test_dc_reader_requests_audio_flush_when_returning_to_listening():
         await asyncio.gather(reader, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_finishes_startup_probe_when_provider_confirms_success():
+    async def run():
+        # Arrange
+        session = RealtimeSession(identity={}, model='chatgpt-web-voice', websocket=object(), access_token='dummy')
+        ready = json.dumps({'type': 'startup_telemetry', 'payload': {'success': True}})
+        session._queue_dc_message(ready)
+        # Act: must not sit in the old 2.5-second quota probe after success.
+        await asyncio.wait_for(session._check_initial_upstream_status(), .1)
+        # Assert: retain the event for the normal reader.
+        assert session._dc_messages.get_nowait() == ready
+    asyncio.run(run())
+
+
+def test_keeps_text_in_utf8_when_wrapping_upstream_commands():
+    # Arrange
+    sent = []
+    channel = type('Channel', (), {'readyState': 'open', 'send': lambda self, value: sent.append(value)})()
+    session = RealtimeSession(identity={}, model='chatgpt-web-voice', websocket=object(), access_token='dummy')
+    session._data_channel = channel
+    event = {'type': 'relay_message', 'payload': {'text': '中文访谈提示词'}}
+    # Act
+    session._send_to_dc(event)
+    # Assert: the double JSON envelope preserves text without Unicode expansion.
+    assert sent == [json.dumps({'type': 'data_message', 'data': json.dumps(event, ensure_ascii=False)}, ensure_ascii=False)]

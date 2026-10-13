@@ -106,6 +106,11 @@ def test_initializes_once_before_media_when_live_session_starts():
             def send(self, raw):
                 data = json.loads(json.loads(raw)["data"])
                 timeline.append(data["type"])
+                if data["type"] == "relay_message":
+                    timeline.append("context.processed")
+                    session._queue_dc_message(json.dumps({"type": "relay_message_processed", "payload": {
+                        "message_id": data["payload"]["message"]["id"],
+                    }}))
                 super().send(raw)
         class Sink:
             async def wait_ready(self): timeline.append("browser.ready")
@@ -121,7 +126,7 @@ def test_initializes_once_before_media_when_live_session_starts():
         # Act
         await session.serve()
         # Assert
-        assert timeline[:5] == ["browser.ready", "relay_message", "track_state", "session.started", "audio.started"]
+        assert timeline[:6] == ["browser.ready", "relay_message", "context.processed", "track_state", "session.started", "audio.started"]
         assert timeline.count("relay_message") == 1
     asyncio.run(run())
 
@@ -361,4 +366,115 @@ def test_webrtc_real_loopback_uses_oai_events_and_public_live_lifecycle(client, 
             assert closed["type"] == "session.closed"
         finally:
             await pc.close()
+    asyncio.run(run())
+
+
+def test_decodes_consecutive_message_adds_when_provider_omits_repeated_operation():
+    # Arrange: the provider's real wire format only sends o=add once.
+    adapter = TranscriptAdapter({'context'})
+    def message(channel, identity, role, text, **fields):
+        return {'delta': {'c': channel, **fields, 'v': {'message': {
+            'id': identity, 'author': {'role': role}, 'content': {'parts': [{'text': text}]},
+        }}}}
+    adapter.push(message(0, 'warmup', 'assistant', 'Use a', o='add', p=''), hidden=True)
+    adapter.push(message(1, 'context', 'user', 'Private setup'))
+    # Act
+    opening = adapter.push(message(2, 'opening', 'assistant', '你好'))
+    continuation = adapter.push({'delta': {'o': 'patch', 'v': [
+        {'p': '/message/content/parts/0/text', 'o': 'append', 'v': '，准备好了吗？'},
+    ]}})
+    # Assert
+    assert [opening, continuation] == [('assistant', '你好'), ('assistant', '，准备好了吗？')]
+
+
+def test_keeps_current_speaker_when_provider_omits_channel_after_switch():
+    # Arrange
+    adapter = TranscriptAdapter()
+    def message(channel, role, text):
+        return {'delta': {'c': channel, 'o': 'add', 'p': '', 'v': {'message': {
+            'id': str(channel), 'author': {'role': role}, 'content': {'parts': [text]},
+        }}}}
+    adapter.push(message(0, 'assistant', '开场'))
+    # Act
+    first = adapter.push(message(1, 'user', '我负责'))
+    partial = adapter.push({'delta': {'o': 'patch', 'v': [
+        {'p': '/message/content/parts/0/text', 'o': 'append', 'v': '平台研发'},
+    ]}})
+    # Assert: partial user captions are forwarded before turn completion.
+    assert [first, partial] == [('user', '我负责'), ('user', '平台研发')]
+
+
+def test_restores_patch_path_and_operation_when_provider_sends_only_value():
+    # Arrange
+    adapter = TranscriptAdapter()
+    adapter.push({'delta': {'o': 'add', 'v': {'message': {
+        'id': 'a', 'author': {'role': 'assistant'}, 'content': {'parts': ['你']},
+    }}}})
+    adapter.push({'delta': {'p': '/message/content/parts/0', 'o': 'append', 'v': '好'}})
+    # Act
+    update = adapter.push({'delta': {'v': '！'}})
+    # Assert
+    assert update == ('assistant', '！')
+
+
+def test_waits_for_matching_ack_when_initial_context_is_queued():
+    async def run():
+        # Arrange
+        session = LiveSession(identity={}, websocket=object(), access_token='dummy',
+                              config=parse_config({'model': 'gpt-live-1', 'instructions': '开始访谈'}))
+        session._data_channel = FakeChannel()
+        pending = asyncio.create_task(session._initialize_context())
+        await asyncio.sleep(0)
+        sent = json.loads(session._data_channel.sent[0]['data'])
+        context_id = sent['payload']['message']['id']
+        session._queue_dc_message(json.dumps({'type': 'relay_message_processed', 'payload': {'message_id': 'other'}}))
+        await asyncio.sleep(0)
+        # Act
+        was_pending = not pending.done()
+        session._queue_dc_message(json.dumps({'type': 'relay_message_processed', 'payload': {'message_id': context_id}}))
+        await asyncio.wait_for(pending, .1)
+        # Assert
+        assert was_pending
+    asyncio.run(run())
+
+
+def test_rejects_startup_when_context_ack_never_arrives(monkeypatch):
+    async def run():
+        # Arrange
+        monkeypatch.setattr('services.live.session.CONTEXT_READY_TIMEOUT_SECONDS', .01)
+        session = LiveSession(identity={}, websocket=object(), access_token='dummy',
+                              config=parse_config({'model': 'gpt-live-1', 'instructions': '开始访谈'}))
+        session._data_channel = FakeChannel()
+        # Act / Assert
+        with pytest.raises(LiveError, match='acknowledge'):
+            await session._initialize_context()
+    asyncio.run(run())
+
+
+def test_hides_warmup_captions_when_context_is_not_acknowledged():
+    async def run():
+        # Arrange: these consecutive adds match the provider's compressed stream.
+        class Sink:
+            def __init__(self): self.events = []
+            async def send_text(self, raw): self.events.append(json.loads(raw))
+        sink = Sink()
+        session = LiveSession(identity={}, websocket=sink, access_token='dummy',
+                              config=parse_config({'model': 'gpt-live-1', 'instructions': '开始访谈'}))
+        def message(channel, identity, role, text, **fields):
+            return {'delta': {'c': channel, **fields, 'v': {'message': {
+                'id': identity, 'author': {'role': role}, 'content': {'parts': [text]},
+            }}}}
+        class Channel(FakeChannel):
+            def send(self, raw):
+                context_id = json.loads(json.loads(raw)['data'])['payload']['message']['id']
+                for payload in [message(0, 'warmup', 'assistant', 'Use a', o='add', p=''),
+                                message(1, context_id, 'user', 'Private setup')]:
+                    session._queue_dc_message(json.dumps({'type': 'chat_message_delta', 'payload': payload}))
+                session._queue_dc_message(json.dumps({'type': 'relay_message_processed', 'payload': {'message_id': context_id}}))
+        session._data_channel = Channel()
+        # Act
+        await session._initialize_context()
+        await session._send_event('chat_message_delta', message(2, 'opening', 'assistant', '你好'))
+        # Assert
+        assert [(e['type'], e['delta']) for e in sink.events] == [('session.output_transcript.delta', '你好')]
     asyncio.run(run())
