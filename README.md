@@ -1,5 +1,9 @@
 <h1 align="center">ChatGPT2API</h1>
 
+> [!IMPORTANT]
+> 根目录保留本分支的 Python / Next.js 服务、Live 功能和原有部署方式。上游的 [Go 版 v2](v2/README.md) 在 `v2/` 目录独立运行，使用 `v2/config.yaml` 和 `v2/data/`。两个版本的数据格式不兼容，使用 v2 时需重新导入账号。
+>
+> 如需运行本仓库中的 Go 源码，在 `v2/` 下将 `config.example.yaml` 复制为 `config.yaml`，修改 `api-key` 后执行 `docker compose -f docker-compose.local.yml up -d --build`。默认访问 `http://localhost:8000`。
 
 <p align="center">ChatGPT2API 主要是对 ChatGPT 官网相关能力进行逆向整理与封装，提供面向 ChatGPT 图片生成、图片编辑、多图组图编辑场景的 OpenAI 兼容图片 API / 代理，并集成在线画图、号池管理、多种账号导入方式与 Docker 自托管部署能力。</p>
 
